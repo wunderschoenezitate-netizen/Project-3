@@ -15,6 +15,7 @@ import socket
 from urllib.request import Request, urlopen
 
 import access
+import telegram_shop
 import payment_config
 import shkeeper_api
 
@@ -76,11 +77,71 @@ def api(method, **data):
     return result.get("result")
 
 
+TEXT_ICONS = {
+    "🔒": "lock", "🔓": "unlock", "🆓": "free", "⚡": "lightning", "📢": "news", "👇": "choose",
+    "🌙": "plan_30", "👑": "plan_365", "🎁": "gift", "⭐": "stars", "👛": "wallet",
+    "💬": "support", "💎": "subscription", "🧾": "invoice", "✅": "success", "💶": "commission",
+    "📝": "post", "🔖": "category", "🔄": "refresh", "⬅": "back", "🚀": "boost",
+}
+PLATFORMS = {"TikTok", "Instagram", "YouTube", "Telegram", "Other"}
+ICON_KEYS = set(TEXT_ICONS.values()) | {"plan_90", "trial", "referral", "status", "info"}
+ICON_KEYS.update(name.lower() for name in PLATFORMS)
+ICON_KEYS.update(c.lower() for c in payment_config.COIN_LABELS)
+
+
+def read_icons(db):
+    return {k[10:]: v for k, v in db.execute("SELECT key, value FROM settings WHERE key GLOB 'menu_icon_*'")}
+
+
+def decorate(button, icons):
+    name = button["text"]
+    data = button.get("callback_data", "")
+    key = TEXT_ICONS.get(name[:1])
+    if data in ("plan_30", "plan_90", "plan_365", "trial"):
+        key = data
+    elif name in PLATFORMS:
+        key = name.lower()
+    elif name in payment_config.COIN_LABELS.values():
+        key = next(c.lower() for c, label in payment_config.COIN_LABELS.items() if label == name)
+    elif name.endswith("⭐"):
+        key = "stars"
+    elif name == "Pay with Crypto Bot":
+        key = "wallet"
+    if key not in icons:
+        return button
+    if name[:1] in TEXT_ICONS:
+        name = name[1:].strip()
+    return dict(button, text=name.replace(" ⭐", ""), icon_custom_emoji_id=icons[key])
+
+
 def send(chat, text, markup=None):
     data = {"chat_id": chat, "text": text}
+    icons = getattr(_local, "icons", {})
     if markup is not None:
         data["reply_markup"] = markup
-    api("sendMessage", **data)
+        if icons and "inline_keyboard" in markup:
+            data["reply_markup"] = {"inline_keyboard": [[decorate(b, icons) for b in row]
+                                                        for row in markup["inline_keyboard"]]}
+    if icons:
+        offset = 0
+        for char in text:
+            length = 2 if ord(char) > 65535 else 1
+            key = TEXT_ICONS.get(char)
+            if char == "⚡" and text.startswith("AdeleAI Private plans"):
+                key = "plan_90"
+            if key in icons:
+                data.setdefault("entities", []).append({"type": "custom_emoji", "offset": offset,
+                    "length": length, "custom_emoji_id": icons[key]})
+            offset += length
+    try:
+        api("sendMessage", **data)
+    except RuntimeError as exc:
+        if not icons or "'error_code': 400" not in str(exc):
+            raise
+        data.pop("entities", None)
+        if markup:
+            data["reply_markup"] = keyboard({}) if "keyboard" in markup else markup
+        api("sendMessage", **data)
 
 
 def crypto_api(method, **data):
@@ -131,8 +192,8 @@ def edit_menu_icon(db, user, message):
         with db:
             db.execute("DELETE FROM settings WHERE key=?", (waiting,))
         key = parts[1].lower() if len(parts) > 1 else ""
-        if key not in MENU_BUTTONS:
-            send(user, "Use /setemoji boost then send one custom emoji. Add reset to restore the default.\nButtons: " + ", ".join(MENU_BUTTONS))
+        if key not in ICON_KEYS:
+            send(user, "Use /setemoji boost then send one custom emoji. Add reset to restore the default.\nButtons: " + ", ".join(sorted(ICON_KEYS)))
             return True
         if len(parts) == 2:
             with db:
@@ -146,7 +207,7 @@ def edit_menu_icon(db, user, message):
         with db:
             db.execute("DELETE FROM settings WHERE key=?", (waiting,))
         key, expires = row[0].split()
-        if time.time() > int(expires) or text.startswith("/") or key not in MENU_BUTTONS:
+        if time.time() > int(expires) or text.startswith("/") or key not in ICON_KEYS:
             return False
     setting = "menu_icon_" + key
     if command and parts[2:] == ["reset"]:
@@ -171,6 +232,7 @@ def edit_menu_icon(db, user, message):
         icon = entity["custom_emoji_id"]
         with db:
             db.execute("INSERT OR REPLACE INTO settings VALUES (?, ?)", (setting, icon))
+    _local.icons = read_icons(db)
     send(user, f"Updated {key}. Users can refresh their keyboard with /start.")
     menu(user, db)
     return True
@@ -181,7 +243,7 @@ def action(name, user, db):
     active = bool(row and row[0] > time.time())
     if name == "buy":
         online = [payment_config.COIN_LABELS[c] for c in shkeeper_api.available_coins() if c in payment_config.COIN_LABELS]
-        send(user, "AdeleAI Private plans\n\n30 days — €5\n90 days — €13\n365 days — €48\n\nPay with Telegram Stars"
+        send(user, "AdeleAI Private plans\n\n🌙 30 days — €5\n⚡ 90 days — €13\n👑 365 days — €48\n\nPay with Telegram Stars"
                    + (f" or with {', '.join(online)}" if online else "")
                    + ". Stars: the 30-day plan is a monthly subscription, the 90- and 365-day plans are a one-time payment. "
                      "Each purchase grants access for the selected period.", {
@@ -433,24 +495,13 @@ for label in MENU_BUTTONS.values():
         MENU_CHOICES[label.split(" ", 1)[1]] = MENU_CHOICES[label]
 
 
-def social_menu(user):
-    site = os.environ.get("BOOST_SITE_URL") or "https://" + (os.environ.get("BOOST_HOST") or "boost.adeleai.org")
-    support = (os.environ.get("BOOST_BOT_USERNAME") or "adele_boosts_bot").lstrip("@")
-    send(user, "🚀 Social Boost\n\nBrowse services and pay in crypto inside Telegram.\n"
-         "To track a purchase, send /track followed by your order number, e.g. /track BO-0123456789ABCDEF.", {
-             "inline_keyboard": [
-                 [{"text": "🛍 Open shop", "web_app": {"url": site}}],
-                 [{"text": "🌐 Website", "url": site}, {"text": "💬 Boost support", "url": f"https://t.me/{support}"}],
-             ]})
-
-
-
 WORKING_USAGE = ("Usage: /working <model> | <working|partial|patched> | <short note>\n"
                  "Sets the row and its last-tested date to today. /working remove <model> deletes a row.")
 SAMPLE_USAGE = "Usage: /sample add <title> | <text>   or   /sample remove <id>"
 
 
 def handle(update, db):
+    _local.icons = read_icons(db)
     if "pre_checkout_query" in update:
         q = update["pre_checkout_query"]
         plan = STARS_BY_PAYLOAD.get(q.get("invoice_payload"))
@@ -468,6 +519,12 @@ def handle(update, db):
         q = update["callback_query"]
         api("answerCallbackQuery", callback_query_id=q["id"])
         user = q["from"]["id"]
+        if q["data"].startswith("shop:"):
+            if q.get("message", {}).get("chat", {}).get("type") == "private":
+                with db:
+                    db.execute("DELETE FROM support_pending WHERE user_id=?", (user,))
+                telegram_shop.route(db, user, send, q["data"][5:])
+            return
         action(q["data"], user, db)
         return
     message = update.get("message", {})
@@ -653,6 +710,10 @@ def handle(update, db):
             logging.exception("Channel post failed")
             send(user, f"Could not post to the {name}. Check the bot's posting permissions.")
         return
+    if text in MENU_CHOICES or text.startswith("/") or text in ("💬 Support", "🆘 Support", "Support"):
+        telegram_shop.clear(db, user)
+    elif text and telegram_shop.route(db, user, send, text=text):
+        return
     if text in ("💬 Support", "🆘 Support", "Support", "/support"):
         db.execute("INSERT OR REPLACE INTO support_pending VALUES (?)", (user,))
         db.commit()
@@ -736,7 +797,7 @@ def handle(update, db):
     else:
         selected = MENU_CHOICES.get(message.get("text"))
         if selected == "social":
-            social_menu(user)
+            telegram_shop.route(db, user, send)
         elif text.partition(" ")[0] == "/track":
             from boost_status import lookup_status
             send(user, lookup_status(db, text.partition(" ")[2], "/track"))
@@ -899,6 +960,7 @@ def connect():
 
 
 def run_background_tasks(db):
+    _local.icons = read_icons(db)
     # Every task runs in its own try block: a failing Crypto Pay call must not stop buyers from getting their invitation.
     for task in (expire_members, check_crypto_payments, notify_shkeeper_payments, notify_commissions, notify_boost):
         try:
