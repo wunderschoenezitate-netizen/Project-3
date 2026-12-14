@@ -14,6 +14,7 @@ import sqlite3
 import time
 
 import boost
+from boost_status import lookup_status
 
 TOKEN = os.environ.get("BOOST_BOT_TOKEN", "")
 DB = os.environ.get("DATABASE_PATH", "adeleai.sqlite3")
@@ -21,15 +22,6 @@ SITE = os.environ.get("BOOST_SITE_URL", "https://boost.adeleai.org")
 MAX_TEXT = 1500
 log = logging.getLogger("boost-bot")
 _recent = {}
-
-STATUS_LINES = {
-    "NEW": "Creating the invoice.", "FAILED": "The invoice could not be created. Please place a new order.",
-    "PENDING": "Waiting for your payment.", "PARTIAL": "Part of your payment arrived. Send the missing amount to the same address.",
-    "PAID": "Payment received, your order is being started.", "SUBMITTING": "Payment received, your order is being started.",
-    "SUBMITTED": "Your order has started.", "SUBMIT_FAILED": "We are checking your order and will get back to you here.",
-    "CHECK": "We are checking your order and will get back to you here.", "REVIEW": "Your payment needs a check. Write here and include the order number.",
-    "CLOSED": "This order was handled by support.",
-}
 
 if os.environ.get("FORCE_IPV4", "1") != "0":
     _getaddrinfo = socket.getaddrinfo
@@ -56,26 +48,6 @@ def init_db(db):
     db.execute("CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL)")
     db.execute("CREATE TABLE IF NOT EXISTS boost_support (message_id INTEGER PRIMARY KEY, user_id INTEGER NOT NULL)")
     db.commit()
-
-
-def status_text(order):
-    lines = [f"Order {order['order_id']}", f"{order['label']} x {order['quantity']}, ${order['usd']}",
-             STATUS_LINES.get(order["status"], order["status"])]
-    if order["status"] == "SUBMITTED":
-        lines.append(f"Delivery: {order['provider_status'] or 'Pending'}" + (f", {order['remains']} remaining" if order["remains"] else ""))
-    return "\n".join(lines)
-
-
-def group_text(grp, lines):
-    head = {"PENDING": "Waiting for your payment.", "PARTIAL": "Part of your payment arrived. Send the missing amount to the same address.",
-            "REVIEW": "Your payment needs a check. Write here and include the order number.", "FAILED": "The invoice could not be created.",
-            "CLOSED": "This order was handled by support.", "PAID": "Payment received."}.get(grp["status"], grp["status"])
-    out = [f"Order {grp['group_id']}", f"{len(lines)} item(s), ${grp['usd']}", head]
-    for line in lines:
-        state = ((line["provider_status"] or "Pending") + (f", {line['remains']} remaining" if line["remains"] else "")
-                 if line["status"] == "SUBMITTED" else STATUS_LINES.get(line["status"], line["status"]))
-        out.append(f"- {line['label']} x {line['quantity']}: {state}")
-    return "\n".join(out)
 
 
 def too_fast(user, now):
@@ -108,12 +80,7 @@ def handle(update, db, send=send, now=None):
         send(user, f"Social media boosts. Order on {SITE} and pay in crypto.\n\nSend /status <order id> to see your order, "
                    "or write your question here and we will answer in this chat.")
     elif command == "/status":
-        number = arg.strip().upper()
-        if boost.BG_RE.fullmatch(number) and boost.group(db, number):
-            send(user, group_text(boost.group(db, number), boost.group_lines(db, number)))
-        else:
-            order = boost.order(db, number) if boost.BO_RE.fullmatch(number) else None
-            send(user, status_text(order) if order else "Send /status followed by your order number, like /status BO-0123456789ABCDEF.")
+        send(user, lookup_status(db, arg, "/status"))
     elif command.startswith("/"):
         send(user, "Send /status <order id>, or just write your question.")
     elif too_fast(user, now):

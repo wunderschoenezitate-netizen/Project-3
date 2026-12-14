@@ -96,10 +96,10 @@ def crypto_api(method, **data):
 
 
 def menu(chat):
-    send(chat, "DdeleAI Private 🔒 — everything you need to use AI without limits.\n\nInside:\n🔓 Jailbreaks for all top models\n🆓 Ways to get free access to paid AI\n⚡ Working prompts and workflows\n📢 Everything before anyone else\n\nChoose an action 👇", {
-        "keyboard": [[{"text": "💳 Subscription"}, {"text": "📊 My status"}],
-                     [{"text": "🔗 Referral link"}, {"text": "📋 Information"}],
-                     [{"text": "🆘 Support"}]],
+    send(chat, "AdeleAI Private 🔒 — everything you need to use AI without limits.\n\nInside:\n🔓 Jailbreaks for all top models\n🆓 Ways to get free access to paid AI\n⚡ Working prompts and workflows\n📢 Everything before anyone else\n\nChoose an action 👇", {
+        "keyboard": [[{"text": "💎 Subscription"}, {"text": "👤 My status"}],
+                     [{"text": "🎁 Referral link"}, {"text": "📖 Information"}],
+                     [{"text": "🚀 Social Boost"}, {"text": "💬 Support"}]],
         "resize_keyboard": True})
 
 
@@ -112,14 +112,14 @@ def action(name, user, db):
                    + (f" or with {', '.join(online)}" if online else "")
                    + ". Stars: the 30-day plan is a monthly subscription, the 90- and 365-day plans are a one-time payment. "
                      "Each purchase grants access for the selected period.", {
-            "inline_keyboard": [[{"text": "30 days · €5", "callback_data": "plan_30"}],
-                                [{"text": "90 days · €13", "callback_data": "plan_90"}],
-                                [{"text": "365 days · €48", "callback_data": "plan_365"}]]
+            "inline_keyboard": [[{"text": "🌙 30 days · €5", "callback_data": "plan_30"}],
+                                [{"text": "⚡ 90 days · €13", "callback_data": "plan_90"}],
+                                [{"text": "👑 365 days · €48", "callback_data": "plan_365"}]]
                                + ([[{"text": f"🎁 {payment_config.TRIAL_DAYS}-day trial · {payment_config.STARS_TRIAL_PRICE} ⭐",
                                      "callback_data": "trial"}]] if access.trial_available(db, user) else [])})
     elif name == "trial":
         if not access.trial_available(db, user):
-            send(user, "The trial is not available. Tap 💳 Subscription to see the plans.")
+            send(user, "The trial is not available. Tap 💎 Subscription to see the plans.")
             return
         days, amount = payment_config.TRIAL_DAYS, payment_config.STARS_TRIAL_PRICE
         try:
@@ -128,7 +128,7 @@ def action(name, user, db):
                        payload=STARS_TRIAL_PAYLOAD, prices=[{"label": f"{days} days", "amount": amount}])
         except Exception:
             logging.exception("Could not create the trial invoice for %s", user)
-            send(user, "Telegram Stars are not available right now. Please try again later or tap 🆘 Support.")
+            send(user, "Telegram Stars are not available right now. Please try again later or tap 💬 Support.")
             return
         send(user, f"🎁 {amount} Stars for {days} days of access. This is a one-time payment and does not renew. "
                    "Your invitation arrives here as soon as the payment goes through.",
@@ -138,7 +138,7 @@ def action(name, user, db):
         coins = shkeeper_api.available_coins()
         stars = plan in STARS_PRICES
         if not coins and not CRYPTO_TOKEN and not stars:
-            send(user, "Crypto payments are being set up. Please tap 🆘 Support to open a ticket.")
+            send(user, "Crypto payments are being set up. Please tap 💬 Support to open a ticket.")
             return
         if not coins and not stars:
             action("cb_" + plan, user, db)
@@ -146,7 +146,7 @@ def action(name, user, db):
         price, days = PLANS[plan]
         rows = [[{"text": payment_config.COIN_LABELS[c], "callback_data": f"pay_{plan}_{c}"}] for c in coins]
         if CRYPTO_TOKEN:
-            rows.append([{"text": "Crypto Bot (Telegram wallet)", "callback_data": "cb_" + plan}])
+            rows.append([{"text": "👛 Crypto Bot (Telegram wallet)", "callback_data": "cb_" + plan}])
         if stars:
             suffix = " per month" if plan == "30" else ""
             rows.append([{"text": f"⭐ Telegram Stars ({STARS_PRICES[plan]} ⭐{suffix})", "callback_data": "stars_" + plan}])
@@ -166,7 +166,7 @@ def action(name, user, db):
             link = api("createInvoiceLink", **params)
         except Exception:
             logging.exception("Could not create the Stars invoice for %s", user)
-            send(user, "Telegram Stars are not available right now. Please pick another payment method or tap 🆘 Support.")
+            send(user, "Telegram Stars are not available right now. Please pick another payment method or tap 💬 Support.")
             return
         note = ("This is a subscription: Telegram renews it every 30 days until you cancel it in your Telegram settings."
                 if recurring else "This is a one-time payment and does not renew.")
@@ -175,7 +175,7 @@ def action(name, user, db):
     elif name.startswith("pay_"):
         parts = name.split("_", 2)
         if len(parts) != 3 or parts[1] not in PLANS or parts[2] not in shkeeper_api.available_coins():
-            send(user, "This payment option is no longer available. Tap 💳 Subscription to start again.")
+            send(user, "This payment option is no longer available. Tap 💎 Subscription to start again.")
             return
         try:
             order = access.create_order(db, "telegram", parts[1], parts[2], tg_user=user)
@@ -190,7 +190,7 @@ def action(name, user, db):
                    f"Status: {payment_config.PUBLIC_BASE_URL}/order/{order['token']}")
     elif name.startswith("cb_") and name[3:] in PLANS:
         if not CRYPTO_TOKEN:
-            send(user, "Crypto payments are being set up. Please tap 🆘 Support to open a ticket.")
+            send(user, "Crypto payments are being set up. Please tap 💬 Support to open a ticket.")
             return
         price, days = PLANS[name[3:]]
         invoice = crypto_api("createInvoice", currency_type="fiat", fiat="EUR", amount=price,
@@ -221,10 +221,10 @@ def action(name, user, db):
                      f"It becomes payable {payment_config.AFFILIATE_HOLD_DAYS} days after the purchase.\n"
                      f"Earned {access.money(c['earned'])} · waiting {access.money(c['pending'])} · "
                      f"payable {access.money(c['payable'])} · paid {access.money(c['paid'])}\n"
-                     "To get paid, tap 🆘 Support and send your wallet address for BTC, LTC, ETH or USDT. Say which coin it is, and for USDT which network (for example Ethereum).")
+                     "To get paid, tap 💬 Support and send your wallet address for BTC, LTC, ETH or USDT. Say which coin it is, and for USDT which network (for example Ethereum).")
         send(user, text)
     elif name == "info":
-        send(user, "AdeleAI Private gives subscribers access to the private group.\n\nPlans: 30 days €5, 90 days €13, 365 days €48. Crypto plans require a new payment to renew.\n\nPayment support: tap 🆘 Support in the menu to open a ticket.")
+        send(user, "AdeleAI Private gives subscribers access to the private group.\n\nPlans: 30 days €5, 90 days €13, 365 days €48. Crypto plans require a new payment to renew.\n\nPayment support: tap 💬 Support in the menu to open a ticket.")
 
 
 def invite(chat):
@@ -348,7 +348,22 @@ def redeem_key(user, key, db):
 
 # Reply-keyboard buttons. Pressing one while a support message is awaited cancels the support step instead of
 # being sent to support as the message text.
-MENU_CHOICES = {"💳 Subscription": "buy", "📊 My status": "status", "🔗 Referral link": "referral", "📋 Information": "info"}
+MENU_CHOICES = {"💎 Subscription": "buy", "👤 My status": "status", "🎁 Referral link": "referral", "📖 Information": "info"}
+# Telegram clients can keep a previous reply keyboard until /start.
+MENU_CHOICES.update({"💳 Subscription": "buy", "📊 My status": "status", "🔗 Referral link": "referral", "📋 Information": "info"})
+MENU_CHOICES.update({"🚀 Social Boost": "social", "/social": "social"})
+
+
+def social_menu(user):
+    site = os.environ.get("BOOST_SITE_URL") or "https://" + (os.environ.get("BOOST_HOST") or "boost.adeleai.org")
+    support = (os.environ.get("BOOST_BOT_USERNAME") or "adele_boosts_bot").lstrip("@")
+    send(user, "🚀 Social Boost\n\nBrowse services and pay in crypto inside Telegram.\n"
+         "To track a purchase, send /track followed by your order number, e.g. /track BO-0123456789ABCDEF.", {
+             "inline_keyboard": [
+                 [{"text": "🛍 Open shop", "web_app": {"url": site}}],
+                 [{"text": "🌐 Website", "url": site}, {"text": "💬 Boost support", "url": f"https://t.me/{support}"}],
+             ]})
+
 
 
 WORKING_USAGE = ("Usage: /working <model> | <working|partial|patched> | <short note>\n"
@@ -557,7 +572,7 @@ def handle(update, db):
             logging.exception("Channel post failed")
             send(user, f"Could not post to the {name}. Check the bot's posting permissions.")
         return
-    if text == "🆘 Support" or text == "/support":
+    if text in ("💬 Support", "🆘 Support", "/support"):
         db.execute("INSERT OR REPLACE INTO support_pending VALUES (?)", (user,))
         db.commit()
         send(user, "Send your support message here. Use /cancel to cancel.")
@@ -636,10 +651,15 @@ def handle(update, db):
         db.commit()
         menu(user)
     elif message.get("text", "").split(" ")[0].split("@")[0] == "/paysupport":
-        send(user, "For payment support, tap 🆘 Support in the menu to open a ticket.")
+        send(user, "For payment support, tap 💬 Support in the menu to open a ticket.")
     else:
         selected = MENU_CHOICES.get(message.get("text"))
-        if selected:
+        if selected == "social":
+            social_menu(user)
+        elif text.partition(" ")[0] == "/track":
+            from boost_status import lookup_status
+            send(user, lookup_status(db, text.partition(" ")[2], "/track"))
+        elif selected:
             action(selected, user, db)
         elif user == admin_id:
             logging.info("Admin message %s matched no handler", message.get("message_id"))
@@ -704,7 +724,7 @@ def notify_commissions(db):
         try:
             send(referrer, f"💶 You earned {access.money(cents)} commission for a purchase by a member you invited. "
                            f"It becomes payable after {payment_config.AFFILIATE_HOLD_DAYS} days. "
-                           "Tap 🔗 Referral link to see your balance.")
+                           "Tap 🎁 Referral link to see your balance.")
             access.mark_commission_notified(db, commission_id)
         except Exception:
             logging.exception("Could not notify %s about commission %s", referrer, commission_id)
@@ -864,4 +884,3 @@ def main():
 
 if __name__ == "__main__":
     main()
-
