@@ -95,12 +95,85 @@ def crypto_api(method, **data):
     return result["result"]
 
 
-def menu(chat):
-    send(chat, "AdeleAI Private 🔒 — everything you need to use AI without limits.\n\nInside:\n🔓 Jailbreaks for all top models\n🆓 Ways to get free access to paid AI\n⚡ Working prompts and workflows\n📢 Everything before anyone else\n\nChoose an action 👇", {
-        "keyboard": [[{"text": "💎 Subscription"}, {"text": "👤 My status"}],
-                     [{"text": "🎁 Referral link"}, {"text": "📖 Information"}],
-                     [{"text": "🚀 Social Boost"}, {"text": "💬 Support"}]],
-        "resize_keyboard": True})
+MENU_BUTTONS = {
+    "subscription": "💎 Subscription", "status": "👤 My status",
+    "referral": "🎁 Referral link", "info": "📖 Information",
+    "boost": "🚀 Social Boost", "support": "💬 Support",
+}
+
+
+def keyboard(icons):
+    buttons = []
+    for key, label in MENU_BUTTONS.items():
+        icon = icons.get("menu_icon_" + key)
+        buttons.append({"text": label.split(" ", 1)[1], "icon_custom_emoji_id": icon}
+                       if icon else {"text": label})
+    return {"keyboard": [buttons[i:i+2] for i in range(0, len(buttons), 2)], "resize_keyboard": True}
+
+
+def menu(chat, db):
+    icons = dict(db.execute("SELECT key, value FROM settings WHERE key GLOB 'menu_icon_*'"))
+    welcome = "AdeleAI Private 🔒 — everything you need to use AI without limits.\n\nInside:\n🔓 Jailbreaks for all top models\n🆓 Ways to get free access to paid AI\n⚡ Working prompts and workflows\n📢 Everything before anyone else\n\nChoose an action 👇"
+    try:
+        send(chat, welcome, keyboard(icons))
+    except RuntimeError as exc:
+        if not icons or "'error_code': 400" not in str(exc):
+            raise
+        send(chat, welcome, keyboard({}))
+
+
+def edit_menu_icon(db, user, message):
+    text = message.get("text", "").strip()
+    parts = text.split()
+    waiting = f"pending_icon_{user}"
+    command = parts and parts[0].split("@")[0] == "/setemoji"
+    if command:
+        with db:
+            db.execute("DELETE FROM settings WHERE key=?", (waiting,))
+        key = parts[1].lower() if len(parts) > 1 else ""
+        if key not in MENU_BUTTONS:
+            send(user, "Use /setemoji boost then send one custom emoji. Add reset to restore the default.\nButtons: " + ", ".join(MENU_BUTTONS))
+            return True
+        if len(parts) == 2:
+            with db:
+                db.execute("INSERT OR REPLACE INTO settings VALUES (?, ?)", (waiting, f"{key} {int(time.time()) + 300}"))
+            send(user, f"Send one custom emoji for {key} within five minutes. Any other message cancels.")
+            return True
+    else:
+        row = db.execute("SELECT value FROM settings WHERE key=?", (waiting,)).fetchone()
+        if not row:
+            return False
+        with db:
+            db.execute("DELETE FROM settings WHERE key=?", (waiting,))
+        key, expires = row[0].split()
+        if time.time() > int(expires) or text.startswith("/") or key not in MENU_BUTTONS:
+            return False
+    setting = "menu_icon_" + key
+    if command and parts[2:] == ["reset"]:
+        with db:
+            db.execute("DELETE FROM settings WHERE key=?", (setting,))
+    else:
+        entities = [e for e in message.get("entities", []) if e["type"] == "custom_emoji"]
+        if len(entities) != 1:
+            if not command:
+                return False
+            send(user, "Use /setemoji boost followed by one Telegram custom emoji, or /setemoji boost reset.")
+            return True
+        entity = entities[0]
+        raw = message["text"].encode("utf-16-le")
+        start = 2 * entity["offset"]
+        end = start + 2 * entity["length"]
+        if raw[:start].decode("utf-16-le").split() != (parts[:2] if command else []) or raw[end:].decode("utf-16-le").strip():
+            if not command:
+                return False
+            send(user, "Send only one custom emoji after the button name.")
+            return True
+        icon = entity["custom_emoji_id"]
+        with db:
+            db.execute("INSERT OR REPLACE INTO settings VALUES (?, ?)", (setting, icon))
+    send(user, f"Updated {key}. Users can refresh their keyboard with /start.")
+    menu(user, db)
+    return True
 
 
 def action(name, user, db):
@@ -354,6 +427,12 @@ MENU_CHOICES.update({"💳 Subscription": "buy", "📊 My status": "status", "�
 MENU_CHOICES.update({"🚀 Social Boost": "social", "/social": "social"})
 
 
+# Custom icons are separate from the text Telegram sends on a tap.
+for label in MENU_BUTTONS.values():
+    if label in MENU_CHOICES:
+        MENU_CHOICES[label.split(" ", 1)[1]] = MENU_CHOICES[label]
+
+
 def social_menu(user):
     site = os.environ.get("BOOST_SITE_URL") or "https://" + (os.environ.get("BOOST_HOST") or "boost.adeleai.org")
     support = (os.environ.get("BOOST_BOT_USERNAME") or "adele_boosts_bot").lstrip("@")
@@ -405,6 +484,8 @@ def handle(update, db):
     text = message.get("text", "")
     admin = db.execute("SELECT value FROM settings WHERE key='admin_id'").fetchone()
     admin_id = int(admin[0]) if admin else None
+    if user == admin_id and edit_menu_icon(db, user, message):
+        return
     if user == admin_id and text.startswith("/post "):
         parts = text.split(maxsplit=2)
         if len(parts) < 3:
@@ -572,7 +653,7 @@ def handle(update, db):
             logging.exception("Channel post failed")
             send(user, f"Could not post to the {name}. Check the bot's posting permissions.")
         return
-    if text in ("💬 Support", "🆘 Support", "/support"):
+    if text in ("💬 Support", "🆘 Support", "Support", "/support"):
         db.execute("INSERT OR REPLACE INTO support_pending VALUES (?)", (user,))
         db.commit()
         send(user, "Send your support message here. Use /cancel to cancel.")
@@ -634,7 +715,7 @@ def handle(update, db):
             else:
                 send(user, "✅ Key accepted. Your access is active.")
                 invite(user)
-            menu(user)
+            menu(user, db)
             return
         if len(parts) == 2 and (parts[1] == "trial" or (parts[1].startswith("stars_") and parts[1][6:] in STARS_PRICES)):
             # Deep link from the website's Telegram Stars option: t.me/<bot>?start=stars_90 or ?start=trial
@@ -649,7 +730,7 @@ def handle(update, db):
                 referrer = candidate
         db.execute("INSERT OR IGNORE INTO users (user_id, referrer_id) VALUES (?, ?)", (user, referrer))
         db.commit()
-        menu(user)
+        menu(user, db)
     elif message.get("text", "").split(" ")[0].split("@")[0] == "/paysupport":
         send(user, "For payment support, tap 💬 Support in the menu to open a ticket.")
     else:
