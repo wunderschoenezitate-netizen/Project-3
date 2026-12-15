@@ -345,24 +345,11 @@ class ProofTests(Base):
 
 
 class TrialTests(Base):
-    def setUp(self):
-        super().setUp()
-        self._price = cfg.STARS_TRIAL_PRICE
-
-    def tearDown(self):
-        cfg.STARS_TRIAL_PRICE = self._price
-        super().tearDown()
-
-    def test_trial_is_off_until_a_price_is_set_and_once_per_user(self):
-        cfg.STARS_TRIAL_PRICE = 0
-        self.assertFalse(access.trial_available(self.db, 5))
-        cfg.STARS_TRIAL_PRICE = 50
-        self.assertTrue(access.trial_available(self.db, 5))
+    def test_completed_trial_payment_still_grants_access(self):
         with self.db:
             expires = access.grant_trial(self.db, 5, now=1000)
         self.assertEqual(expires, 1000 + cfg.TRIAL_DAYS * 86400)
-        self.assertFalse(access.trial_available(self.db, 5))
-        self.assertTrue(access.trial_available(self.db, 6))
+        self.assertTrue(self.db.execute("SELECT 1 FROM trials WHERE user_id=5").fetchone())
 
 
 class LookupTests(Base):
@@ -577,15 +564,13 @@ class WebCallbackTests(unittest.TestCase):
         conn.close()
         self.assertIn("form-action 'self' https://t.me;", csp)
 
-    def test_trial_card_is_shown_by_default_and_hidden_at_price_zero(self):
+    def test_trial_is_hidden_even_with_legacy_price(self):
         import shkeeper_api as sk
         saved, original = cfg.STARS_TRIAL_PRICE, sk.available_coins
         sk.available_coins = lambda: ["BTC"]
         try:
             cfg.STARS_TRIAL_PRICE = 50
-            self.assertIn('class="trial"', self.get("/")[1])
-            self.assertIn("start=trial", self.get("/")[1])
-            cfg.STARS_TRIAL_PRICE = 0
+            self.assertNotIn("start=trial", self.get("/")[1])
             self.assertNotIn('class="trial"', self.get("/")[1])
         finally:
             cfg.STARS_TRIAL_PRICE, sk.available_coins = saved, original

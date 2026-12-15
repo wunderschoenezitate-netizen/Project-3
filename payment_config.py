@@ -53,7 +53,7 @@ STARS_PRICES = {
     "90": int(os.environ.get("PRICE_STARS_90") or "840"),
     "365": int(os.environ.get("PRICE_STARS_365") or "3110"),
 }
-# One-time trial paid in Stars, once per Telegram user. 50 Stars by default; PRICE_STARS_TRIAL=0 switches it off.
+# Retain historical settings to process delayed successful payment notifications.
 _trial_env = os.environ.get("PRICE_STARS_TRIAL")
 STARS_TRIAL_PRICE = max(0, int(_trial_env)) if _trial_env not in (None, "") else 50
 TRIAL_DAYS = max(1, int(os.environ.get("TRIAL_DAYS") or "3"))

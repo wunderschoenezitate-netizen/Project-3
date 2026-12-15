@@ -184,30 +184,19 @@ class StarsTests(unittest.TestCase):
         payment_config.STARS_TRIAL_PRICE = price
         self.addCleanup(lambda: setattr(payment_config, "STARS_TRIAL_PRICE", self._trial))
 
-    def test_trial_button_invoice_and_one_time_use(self):
+    def test_retired_trial_rejects_checkout_but_honors_completed_payment(self):
         self.with_trial(50)
-        bot.action("buy", 5, self.db)
-        self.assertIn("trial", self.buttons())
-        self.calls.clear()
-        bot.action("trial", 5, self.db)
-        data = next(c[1] for c in self.calls if c[0] == "createInvoiceLink")
-        self.assertEqual((data["payload"], data["currency"], data["prices"]), ("adeleai-stars-trial-v1", "XTR", [{"label": "3 days", "amount": 50}]))
-        self.assertNotIn("subscription_period", data)
         def ask(user=5, **kw):
             self.calls.clear()
             q = {"id": "1", "from": {"id": user}, "invoice_payload": "adeleai-stars-trial-v1", "currency": "XTR", "total_amount": 50}
             q.update(kw)
             bot.handle({"pre_checkout_query": q}, self.db)
             return self.calls[-1][1]["ok"]
-        self.assertTrue(ask())
+        self.assertFalse(ask())
         self.assertFalse(ask(total_amount=49))
         before = int(time.time())
         self.pay(5, payload="adeleai-stars-trial-v1", amount=50)
         self.assertTrue(before + 3 * 86400 <= self.expires(5) <= int(time.time()) + 3 * 86400)
-        self.assertFalse(ask())                 # the same user cannot buy it twice
-        self.assertTrue(ask(user=6))
-        bot.action("buy", 5, self.db)
-        self.assertNotIn("trial", self.buttons())
 
     def test_plan_menu_names_only_the_coins_that_are_online(self):
         shkeeper_api.available_coins = lambda: ["BTC", "ETH"]
@@ -219,8 +208,8 @@ class StarsTests(unittest.TestCase):
         bot.action("buy", 5, self.db)
         self.assertIn("Pay with Telegram Stars.", self.sent[-1][1])
 
-    def test_trial_is_hidden_when_no_price_is_set(self):
-        self.with_trial(0)
+    def test_trial_stays_hidden_with_legacy_price(self):
+        self.with_trial(50)
         bot.action("buy", 5, self.db)
         self.assertNotIn("trial", self.buttons())
         bot.action("trial", 5, self.db)
@@ -234,7 +223,7 @@ class StarsTests(unittest.TestCase):
         start("stars_90")
         self.assertEqual(next(c[1] for c in self.calls if c[0] == "createInvoiceLink")["prices"][0]["amount"], 840)
         start("trial")
-        self.assertEqual(next(c[1] for c in self.calls if c[0] == "createInvoiceLink")["payload"], "adeleai-stars-trial-v1")
+        self.assertFalse(any(c[0] == "createInvoiceLink" for c in self.calls))
         self.assertIsNotNone(self.db.execute("SELECT 1 FROM users WHERE user_id=12").fetchone())
 
     def test_admin_proof_commands(self):

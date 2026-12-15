@@ -320,12 +320,6 @@ legend{padding:0;margin-bottom:.7rem;font:600 1rem/1.2 var(--display)}
 .term:has(input:checked) .term-price{color:var(--gold-hi)}
 .term:has(input:checked) .tick{opacity:1}
 .term:has(input:focus-visible),.coin:has(input:focus-visible){outline:3px solid var(--gold-hi);outline-offset:2px}
-.trial{display:grid;grid-template-columns:1fr auto;gap:.1rem 1rem;margin-top:.6rem;padding:.9rem 1.1rem;border:1.5px dashed var(--gold-lo);border-radius:12px;
-background:linear-gradient(160deg,#241d0e,var(--surface) 70%);color:var(--text);text-decoration:none}
-.trial:hover{border-color:var(--gold);color:var(--text)}
-.trial-title{font:600 1rem/1.25 var(--display)}
-.trial-price{grid-row:span 2;align-self:center;font:500 1.35rem/1 var(--mono);color:var(--gold-hi)}
-.trial-note{color:var(--text-2);font-size:.85rem}
 .coins{display:grid;grid-template-columns:1fr 1fr;gap:.55rem}
 .coin{grid-template-columns:auto 1fr;align-items:center;gap:.15rem .7rem;padding:.75rem .8rem}
 .coin-badge{grid-row:span 2;width:2rem;height:2rem}
@@ -573,11 +567,8 @@ def landing(error=""):
                        'Telegram Stars and the other options work.</p>')
     else:
         crypto_note = ''
-    trial = (f'<a class="trial" href="https://t.me/{bot}?start=trial"><span class="trial-title">Not sure yet? Try {cfg.TRIAL_DAYS} days</span>'
-             f'<span class="trial-price">{cfg.STARS_TRIAL_PRICE} ⭐</span>'
-             '<span class="trial-note">Paid in Telegram Stars, one trial per person, no renewal</span></a>') if cfg.STARS_TRIAL_PRICE > 0 else ''
     checkout = (f'<form class="checkout" method="post" action="/order">{err}{crypto_note}'
-                f'<fieldset><legend>Term</legend><div class="terms">{terms}</div>{trial}</fieldset>'
+                f'<fieldset><legend>Term</legend><div class="terms">{terms}</div></fieldset>'
                 f'<fieldset><legend>Pay with</legend><div class="coins">{"".join(tiles)}</div></fieldset>'
                 '<div class="checkout-bar"><p class="summary"><span><span class="sum-fallback">Your selection</span>'
                 f'{sum_plan}{sum_coin}</span>{sum_price}{sum_stars}</p>'

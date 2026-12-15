@@ -370,14 +370,6 @@ def order_funnel(db, now=None):
 
 # ---- trial: one per Telegram user
 
-def trial_used(db, user):
-    return db.execute("SELECT 1 FROM trials WHERE user_id=?", (user,)).fetchone() is not None
-
-
-def trial_available(db, user):
-    return cfg.STARS_TRIAL_PRICE > 0 and not trial_used(db, user)
-
-
 def grant_trial(db, user, now=None):
     """Mark the trial used and add its days. Call it for a successful trial payment."""
     now = int(time.time()) if now is None else now

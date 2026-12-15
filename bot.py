@@ -84,7 +84,7 @@ TEXT_ICONS = {
     "📝": "post", "🔖": "category", "🔄": "refresh", "⬅": "back", "🚀": "boost",
 }
 PLATFORMS = {"TikTok", "Instagram", "YouTube", "Telegram", "Other"}
-ICON_KEYS = set(TEXT_ICONS.values()) | {"plan_90", "trial", "referral", "status", "info"}
+ICON_KEYS = set(TEXT_ICONS.values()) | {"plan_90", "referral", "status", "info"}
 ICON_KEYS.update(name.lower() for name in PLATFORMS)
 ICON_KEYS.update(c.lower() for c in payment_config.COIN_LABELS)
 
@@ -97,7 +97,7 @@ def decorate(button, icons):
     name = button["text"]
     data = button.get("callback_data", "")
     key = TEXT_ICONS.get(name[:1])
-    if data in ("plan_30", "plan_90", "plan_365", "trial"):
+    if data in ("plan_30", "plan_90", "plan_365"):
         key = data
     elif name in PLATFORMS:
         key = name.lower()
@@ -249,25 +249,9 @@ def action(name, user, db):
                      "Each purchase grants access for the selected period.", {
             "inline_keyboard": [[{"text": "🌙 30 days · €5", "callback_data": "plan_30"}],
                                 [{"text": "⚡ 90 days · €13", "callback_data": "plan_90"}],
-                                [{"text": "👑 365 days · €48", "callback_data": "plan_365"}]]
-                               + ([[{"text": f"🎁 {payment_config.TRIAL_DAYS}-day trial · {payment_config.STARS_TRIAL_PRICE} ⭐",
-                                     "callback_data": "trial"}]] if access.trial_available(db, user) else [])})
+                                [{"text": "👑 365 days · €48", "callback_data": "plan_365"}]]})
     elif name == "trial":
-        if not access.trial_available(db, user):
-            send(user, "The trial is not available. Tap 💎 Subscription to see the plans.")
-            return
-        days, amount = payment_config.TRIAL_DAYS, payment_config.STARS_TRIAL_PRICE
-        try:
-            link = api("createInvoiceLink", title=f"AdeleAI Private · {days}-day trial", provider_token="", currency="XTR",
-                       description=f"{days} days of access to the private group. One payment, no renewal, once per person.",
-                       payload=STARS_TRIAL_PAYLOAD, prices=[{"label": f"{days} days", "amount": amount}])
-        except Exception:
-            logging.exception("Could not create the trial invoice for %s", user)
-            send(user, "Telegram Stars are not available right now. Please try again later or tap 💬 Support.")
-            return
-        send(user, f"🎁 {amount} Stars for {days} days of access. This is a one-time payment and does not renew. "
-                   "Your invitation arrives here as soon as the payment goes through.",
-             {"inline_keyboard": [[{"text": f"Pay {amount} ⭐", "url": link}]]})
+        send(user, "The trial is not available. Tap 💎 Subscription to see the plans.")
     elif name.startswith("plan_") and name[5:] in PLANS:
         plan = name[5:]
         coins = shkeeper_api.available_coins()
@@ -505,11 +489,7 @@ def handle(update, db):
     if "pre_checkout_query" in update:
         q = update["pre_checkout_query"]
         plan = STARS_BY_PAYLOAD.get(q.get("invoice_payload"))
-        if q.get("invoice_payload") == STARS_TRIAL_PAYLOAD:
-            valid = (q.get("currency") == "XTR" and q.get("total_amount") == payment_config.STARS_TRIAL_PRICE
-                     and access.trial_available(db, q.get("from", {}).get("id")))
-        else:
-            valid = plan is not None and q.get("currency") == "XTR" and q.get("total_amount") == STARS_PRICES[plan]
+        valid = plan is not None and q.get("currency") == "XTR" and q.get("total_amount") == STARS_PRICES[plan]
         args = {"pre_checkout_query_id": q["id"], "ok": valid}
         if not valid:
             args["error_message"] = "This invoice is no longer valid. Please start again."

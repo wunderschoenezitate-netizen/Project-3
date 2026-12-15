@@ -10,7 +10,7 @@ The grid follows boost.products and the existing ten-minute provider cache. Refr
 
 In the main admin chat send /setemoji to list keys. Send /setemoji plan_30 then one Telegram custom emoji within five minutes. Alternatively put the emoji after the key in the same message. Use /setemoji plan_30 reset to restore the default. Telegram requires eligible bot ownership for custom emoji. Send /start to refresh the reply keyboard.
 
-- plan_30, plan_90 and plan_365 affect both the subscription message and its buttons. trial changes the trial button.
+- plan_30, plan_90 and plan_365 affect both the subscription message and its buttons.
 - tiktok, instagram, youtube, telegram and other change platform icons. Supply your own Telegram brand emojis.
 - category, refresh, back, invoice and support change shop navigation and messages.
 - stars, wallet and coin keys such as btc and eth-usdt change payment buttons.
