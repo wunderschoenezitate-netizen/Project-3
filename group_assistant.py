@@ -78,10 +78,18 @@ class CompletionClient:
         self.config = config
 
     def __call__(self, context):
-        body = json.dumps({'model': self.config.model,
+        payload = {'model': self.config.model,
                            'messages': [{'role': 'system', 'content': SYSTEM},
                                         {'role': 'user', 'content': json.dumps(context, ensure_ascii=False)}],
-                           'max_tokens': 1200}).encode()
+                           'max_tokens': 1200}
+        if urlparse(self.config.url).hostname == 'generativelanguage.googleapis.com':
+            payload['response_format'] = {'type': 'json_schema', 'json_schema': {
+                'name': 'group_support_decision', 'strict': True, 'schema': {
+                    'type': 'object', 'additionalProperties': False,
+                    'properties': {'reply': {'type': 'boolean'}, 'answer': {'type': 'string'},
+                                   'source_ids': {'type': 'array', 'items': {'type': 'integer'}}},
+                    'required': ['reply', 'answer', 'source_ids']}}}
+        body = json.dumps(payload).encode()
         headers = {'Content-Type': 'application/json'}
         if self.config.key:
             headers['Authorization'] = 'Bearer ' + self.config.key

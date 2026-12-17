@@ -172,6 +172,23 @@ class GroupAssistantTests(unittest.TestCase):
         self.assertEqual(request.full_url, 'https://provider.example/v1/chat/completions')
         self.assertEqual(json.loads(request.data)['model'], 'configured-model')
 
+    def test_gemini_requests_schema_constrained_json(self):
+        response = Mock()
+        response.read.return_value = json.dumps({'choices': [{'message': {'content':
+            '{"reply":true,"answer":"Which step failed?","source_ids":[]}'}}]}).encode()
+        response.__enter__ = Mock(return_value=response)
+        response.__exit__ = Mock(return_value=False)
+        opener = Mock(); opener.open.return_value = response
+        config = ga.Config('-100123', 'https://generativelanguage.googleapis.com/v1beta/openai',
+                           'gemini-3.5-flash-lite', 'test-key')
+        with patch.object(ga, 'build_opener', return_value=opener):
+            result = ga.CompletionClient(config)({'new_message': 'Help me install this'})
+        self.assertTrue(result['reply'])
+        payload = json.loads(opener.open.call_args.args[0].data)
+        schema = payload['response_format']['json_schema']['schema']
+        self.assertEqual(set(schema['required']), {'reply', 'answer', 'source_ids'})
+        self.assertEqual(schema['properties']['reply']['type'], 'boolean')
+
 
 class BotIntegrationTests(unittest.TestCase):
     def test_group_messages_are_queued_and_private_messages_keep_existing_route(self):
