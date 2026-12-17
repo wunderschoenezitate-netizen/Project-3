@@ -19,6 +19,7 @@ import telegram_shop
 import payment_config
 import shkeeper_api
 import group_assistant
+import group_notifications
 
 GROUP_ASSISTANT = None
 
@@ -76,7 +77,9 @@ def api(method, **data):
         logging.warning("Slow Telegram call %s: %.1f s", method, elapsed)
     result = json.loads(raw)
     if not result.get("ok"):
-        raise RuntimeError(f"{method}: {result}")
+        error = RuntimeError(f"{method}: {result}")
+        error.telegram_error = result
+        raise error
     return result.get("result")
 
 
@@ -530,6 +533,17 @@ def handle(update, db):
     text = message.get("text", "")
     admin = db.execute("SELECT value FROM settings WHERE key='admin_id'").fetchone()
     admin_id = int(admin[0]) if admin else None
+    command = text.split(maxsplit=1)[0].split('@')[0] if text else ''
+    if GROUP_ASSISTANT and command == '/start':
+        group_notifications.preference(db, user)
+    if GROUP_ASSISTANT and command == '/notifications':
+        arg = text.split()[1:]
+        if arg not in ([], ['on'], ['off']):
+            send(user, 'Usage: /notifications on | off')
+        else:
+            enabled = group_notifications.preference(db, user, None if not arg else arg == ['on'])
+            send(user, 'New-post notifications are ' + ('on.' if enabled else 'off.') + '\n/notifications on | off')
+        return
     if user == admin_id and edit_menu_icon(db, user, message):
         return
     if user == admin_id and text.startswith("/post "):

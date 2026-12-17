@@ -13,6 +13,8 @@ from pathlib import PurePosixPath
 from urllib.parse import urlparse
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 
+import group_notifications
+
 log = logging.getLogger(__name__)
 TEXT_EXTENSIONS = {'.txt', '.md', '.json', '.csv', '.log', '.py', '.js', '.ts', '.yaml', '.yml'}
 MAX_FILE_BYTES = 128 * 1024
@@ -144,6 +146,8 @@ class Assistant:
     def start(self):
         with closing(sqlite3.connect(self.db_path, timeout=10)) as db:
             init_db(db)
+            group_notifications.init_db(db)
+        group_notifications.Notifier(self.db_path, self.api).start()
         threading.Thread(target=self._worker, name='group-assistant', daemon=True).start()
 
     def submit(self, message):
@@ -171,10 +175,59 @@ class Assistant:
         sender = message.get('from', {})
         return bool(admin and str(sender.get('id')) == str(admin[0]) and not sender.get('is_bot'))
 
+    def _topics(self, db, kind):
+        row = db.execute('SELECT value FROM settings WHERE key=?',
+                         (f'group_ai_topics:{self.config.chat}:{kind}',)).fetchone()
+        if row:
+            value = json.loads(row[0])
+            return None if value == 'all' else frozenset(value)
+        if kind == 'notify':
+            return frozenset()
+        configured = self.config.source_topics if kind == 'source' else self.config.answer_topics
+        return configured or None
+
+    @staticmethod
+    def _topic_label(topics):
+        return 'all' if topics is None else ', '.join(map(str, sorted(topics))) or 'none'
+
+    def _topic_command(self, db, kind, args, current):
+        usage = f'/assistant {kind} here | add [ID] | remove [ID] | all | none | reset'
+        if not args:
+            return f'{kind.capitalize()} topics: {self._topic_label(self._topics(db, kind))}.\n{usage}'
+        action = args[0]
+        if action in {'here', 'all', 'none', 'reset'} and len(args) != 1:
+            return usage
+        key = f'group_ai_topics:{self.config.chat}:{kind}'
+        if action == 'reset':
+            with db:
+                db.execute('DELETE FROM settings WHERE key=?', (key,))
+            return f'{kind.capitalize()} topics reset to environment defaults: {self._topic_label(self._topics(db, kind))}.'
+        if action in {'here', 'add', 'remove'}:
+            if len(args) > 2:
+                return usage
+            target = args[1] if len(args) == 2 else str(current)
+            if not re.fullmatch(r'[0-9]{1,10}', target):
+                return 'Topic ID must be a nonnegative integer.\n' + usage
+            topic = int(target)
+            topics = self._topics(db, kind)
+            if topics is None and action == 'remove':
+                return f'{kind.capitalize()} currently includes all topics. Select specific topics with /assistant {kind} here first.'
+            topics = set(topics or ())
+            topics.discard(topic) if action == 'remove' else topics.add(topic)
+            value = sorted(topics)
+        elif action in {'all', 'none'}:
+            value = 'all' if action == 'all' else []
+        else:
+            return usage
+        with db:
+            db.execute('INSERT OR REPLACE INTO settings VALUES (?,?)', (key, json.dumps(value)))
+        return f'{kind.capitalize()} topics saved: {self._topic_label(self._topics(db, kind))}. Effective immediately; no restart needed.'
+
     def _source(self, db, message, text):
         topic = message.get('message_thread_id', 0)
-        if self.config.source_topics and topic not in self.config.source_topics:
-            return
+        topics = self._topics(db, 'source')
+        if topics is not None and topic not in topics:
+            return False
         document = message.get('document', {})
         filename = document.get('file_name', '')
         suffix = PurePosixPath(filename).suffix.lower()
@@ -191,17 +244,22 @@ class Assistant:
             else:
                 text += '\n[Attachment content not inspected; only caption and filename are known.]'
         if not text.strip():
-            return
+            return False
         with db:
             db.execute('INSERT OR REPLACE INTO group_ai_sources VALUES (?,?,?,?)',
                        (self.config.chat, message['message_id'], topic, text[:MAX_TEXT]))
             db.execute('DELETE FROM group_ai_sources WHERE chat=? AND message NOT IN '
                        '(SELECT message FROM group_ai_sources WHERE chat=? ORDER BY message DESC LIMIT 1000)',
                        (self.config.chat, self.config.chat))
+        return True
 
     def _sources(self, db, text, reply_id):
-        rows = db.execute('SELECT message,body FROM group_ai_sources WHERE chat=? ORDER BY message DESC LIMIT 1000',
-                          (self.config.chat,)).fetchall()
+        topics = self._topics(db, 'source')
+        if topics is not None and not topics:
+            return []
+        clause = '' if topics is None else ' AND topic IN (' + ','.join('?' for _ in topics) + ')'
+        rows = db.execute('SELECT message,body FROM group_ai_sources WHERE chat=?' + clause + ' ORDER BY message DESC LIMIT 1000',
+                          (self.config.chat, *(sorted(topics) if topics is not None else ()))).fetchall()
         terms = set(re.findall(r'\w{3,}', text.casefold()))
         def score(row):
             return (row[0] == reply_id, len(terms & set(re.findall(r'\w{3,}', row[1].casefold()))), row[0])
@@ -213,16 +271,27 @@ class Assistant:
         parts = (message.get('text') or '').split()
         if not parts or parts[0].split('@')[0] != '/assistant':
             return False
-        command = parts[1] if len(parts) == 2 else 'status'
-        if command in {'pause', 'resume'}:
+        command = parts[1] if len(parts) >= 2 else 'status'
+        if message.get('_edited'):
+            return True
+        if command == 'notify' and parts[2:] in (['on'], ['off']):
+            with db:
+                db.execute('INSERT OR REPLACE INTO settings VALUES (?,?)',
+                           (f'group_ai_notify_paused:{self.config.chat}', '1' if parts[2] == 'off' else '0'))
+            text = 'Post notifications paused.' if parts[2] == 'off' else 'Post notifications enabled for the selected notify topics.'
+        elif command in {'source', 'answers', 'notify'}:
+            text = self._topic_command(db, command, parts[2:], message.get('message_thread_id', 0))
+        elif len(parts) > 2:
+            text = 'Use /assistant status for the available commands.'
+        elif command in {'pause', 'resume'}:
             with db:
                 db.execute("INSERT OR REPLACE INTO settings VALUES ('group_ai_paused', ?)",
                            ('1' if command == 'pause' else '0',))
             text = 'Group assistant paused.' if command == 'pause' else 'Group assistant resumed.'
         elif command == 'learn' and message.get('reply_to_message'):
             source = message['reply_to_message']
-            self._source(db, source, message_text(source))
-            text = 'Referenced post indexed if its topic is an allowed source topic.'
+            indexed = self._source(db, source, message_text(source))
+            text = 'Referenced post indexed.' if indexed else 'Post not indexed: its topic is excluded or it has no supported content.'
         elif command == 'forget' and message.get('reply_to_message'):
             with db:
                 db.execute('DELETE FROM group_ai_sources WHERE chat=? AND message=?',
@@ -233,6 +302,14 @@ class Assistant:
             row = db.execute("SELECT value FROM settings WHERE key='group_ai_paused'").fetchone()
             text = (f"Group assistant: {'paused' if row and row[0] == '1' else 'active'}. Sources: {count}. "
                     f"Current topic: {message.get('message_thread_id', 0)}.\n"
+                    f"Source topics: {self._topic_label(self._topics(db, 'source'))}.\n"
+                    f"Answer topics: {self._topic_label(self._topics(db, 'answers'))}.\n"
+                    f"Notification topics: {self._topic_label(self._topics(db, 'notify'))}.\n"
+                    '/assistant source here — learn from this topic\n'
+                    '/assistant answers here — answer in this topic\n'
+                    '/assistant notify here — notify bot users about new owner posts here\n'
+                    '/assistant notify on | off — resume or pause notifications\n'
+                    '/assistant source or answers — topic configuration help\n'
                     '/assistant pause | resume | status\nReply to a post: /assistant learn | forget')
         args = {'chat_id': self.config.chat, 'text': text,
                 'reply_parameters': {'message_id': message['message_id']}}
@@ -294,6 +371,13 @@ class Assistant:
                 return
             # Never answer the owner's announcements; edited posts replace the indexed source.
             self._source(db, message, text)
+            notify_topics = self._topics(db, 'notify')
+            notify_paused = db.execute('SELECT value FROM settings WHERE key=?',
+                                      (f'group_ai_notify_paused:{self.config.chat}',)).fetchone()
+            if not (notify_paused and notify_paused[0] == '1') and (
+                    notify_topics is None or message.get('message_thread_id', 0) in notify_topics) and (
+                    text.strip() or any(message.get(k) for k in ('photo', 'video', 'audio', 'document'))):
+                group_notifications.enqueue(db, message)
             return
         paused = db.execute("SELECT value FROM settings WHERE key='group_ai_paused'").fetchone()
         if paused and paused[0] == '1':
@@ -301,7 +385,8 @@ class Assistant:
         if message.get('_edited') or not sender.get('id') or not text.strip() or text.startswith('/'):
             return
         topic = message.get('message_thread_id', 0)
-        if cfg.answer_topics and topic not in cfg.answer_topics:
+        answer_topics = self._topics(db, 'answers')
+        if answer_topics is not None and topic not in answer_topics:
             return
         now = time.time()
         # Ignore delayed question backlogs after a restart; owner sources can still be indexed.

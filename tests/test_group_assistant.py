@@ -190,6 +190,78 @@ class GroupAssistantTests(unittest.TestCase):
         self.assertEqual(schema['properties']['reply']['type'], 'boolean')
 
 
+class TopicCommandTests(unittest.TestCase):
+    setUp = GroupAssistantTests.setUp
+    tearDown = GroupAssistantTests.tearDown
+    message = GroupAssistantTests.message
+    source = GroupAssistantTests.source
+    def command(self, text, topic=20, user=1):
+        self.assistant.handle(self.db, self.message(900, '/assistant ' + text, user=user, topic=topic))
+
+    def test_here_adds_topics_and_persists_across_assistant_instances(self):
+        self.command('source here', topic=30)
+        other = ga.Assistant(self.cfg, ':memory:', self.api, self.model)
+        self.assertEqual(other._topics(self.db, 'source'), frozenset({10, 30}))
+        self.command('answers here', topic=40)
+        self.assertEqual(other._topics(self.db, 'answers'), frozenset({20, 40}))
+
+    def test_none_and_all_are_distinct(self):
+        self.command('answers none')
+        self.assistant.handle(self.db, self.message())
+        self.model.assert_not_called()
+        self.command('answers all')
+        self.assistant.handle(self.db, self.message(topic=99))
+        self.model.assert_called_once()
+
+    def test_removed_source_is_excluded_from_retrieval_but_can_be_restored(self):
+        self.source()
+        self.command('source none')
+        self.assertEqual(self.assistant._sources(self.db, 'Antigravity', 10), [])
+        self.command('source add 10')
+        self.assertEqual(self.assistant._sources(self.db, 'Antigravity', 10)[0]['id'], 10)
+        self.command('source remove 10')
+        self.assertEqual(self.assistant._sources(self.db, 'Antigravity', 10), [])
+
+    def test_reset_restores_env_settings_and_invalid_id_does_not_mutate(self):
+        self.command('source all')
+        self.command('source add not-an-id')
+        self.assertIsNone(self.assistant._topics(self.db, 'source'))
+        self.command('source reset')
+        self.assertEqual(self.assistant._topics(self.db, 'source'), self.cfg.source_topics)
+
+    def test_member_cannot_change_topic_configuration(self):
+        self.command('source all', user=2)
+        self.assertEqual(self.assistant._topics(self.db, 'source'), self.cfg.source_topics)
+
+    def test_general_topic_zero_is_supported(self):
+        self.command('answers none')
+        self.command('answers here', topic=0)
+        self.assertEqual(self.assistant._topics(self.db, 'answers'), frozenset({0}))
+
+    def test_notifications_only_for_selected_new_owner_posts(self):
+        import group_notifications
+        self.db.execute('CREATE TABLE users (user_id INTEGER PRIMARY KEY, referrer_id INTEGER)')
+        self.db.execute('INSERT INTO users VALUES (7,NULL)'); self.db.commit()
+        group_notifications.init_db(self.db)
+        self.source()
+        self.assertEqual(self.db.execute('SELECT COUNT(*) FROM group_notice_outbox').fetchone()[0], 0)
+        self.command('notify here', topic=10)
+        self.source()
+        self.assertEqual(self.db.execute('SELECT COUNT(*) FROM group_notice_outbox').fetchone()[0], 1)
+        self.source(_edited=True)
+        self.assertEqual(self.db.execute('SELECT COUNT(*) FROM group_notice_outbox').fetchone()[0], 1)
+
+    def test_learning_existing_post_does_not_broadcast(self):
+        import group_notifications
+        self.db.execute('CREATE TABLE users (user_id INTEGER PRIMARY KEY, referrer_id INTEGER)')
+        self.db.execute('INSERT INTO users VALUES (7,NULL)'); self.db.commit()
+        group_notifications.init_db(self.db)
+        self.command('notify here', topic=10)
+        post = self.message(10, 'Old post', user=1, topic=10)
+        self.assistant.handle(self.db, self.message(901, '/assistant learn', user=1, reply_to_message=post))
+        self.assertEqual(self.db.execute('SELECT COUNT(*) FROM group_notice_outbox').fetchone()[0], 0)
+
+
 class BotIntegrationTests(unittest.TestCase):
     def test_group_messages_are_queued_and_private_messages_keep_existing_route(self):
         os.environ.setdefault('BOT_TOKEN', 'test-token')
@@ -220,6 +292,22 @@ class BotIntegrationTests(unittest.TestCase):
             bot.handle({'message': {'chat': {'id': bot.CHANNEL, 'type': 'supergroup'},
                                    'message_id': 2, 'new_chat_members': [{'id': 3}]}}, db)
             self.assertEqual(api.call_args.args, ('deleteMessage',))
+
+    def test_private_notification_preferences_are_changed_without_affecting_other_users(self):
+        import bot
+        import group_notifications
+        db = sqlite3.connect(':memory:')
+        self.addCleanup(db.close)
+        db.execute('CREATE TABLE settings (key TEXT PRIMARY KEY, value TEXT NOT NULL)')
+        group_notifications.init_db(db)
+        with patch.object(bot, 'GROUP_ASSISTANT', Mock()), patch.object(bot, 'send') as send:
+            bot.handle({'message': {'chat': {'id': 42, 'type': 'private'}, 'from': {'id': 42},
+                                   'text': '/notifications off'}}, db)
+            self.assertFalse(group_notifications.preference(db, 42))
+            self.assertIn('off.', send.call_args.args[1])
+            bot.handle({'message': {'chat': {'id': 42, 'type': 'private'}, 'from': {'id': 42},
+                                   'text': '/notifications on'}}, db)
+            self.assertTrue(group_notifications.preference(db, 42))
 
 
 if __name__ == '__main__':

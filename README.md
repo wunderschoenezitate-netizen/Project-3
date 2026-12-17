@@ -159,6 +159,55 @@ for accurate instructions about those files. Source text is sent to the configur
 provider alongside the question and limited topic context; no payment tables or API keys
 are included. There is no automatic web browsing or inspection of linked URLs.
 
+### Configure topics from Telegram
+
+The group owner can choose topics directly inside the group; no numeric-ID edits or
+restart are needed. In an announcement topic send `/assistant source here`. In a
+discussion topic send `/assistant answers here`. Repeat in more topics to add them.
+The first `here` selection replaces an unrestricted `all` default with that topic.
+When an environment-specific list already exists, `here` adds to that list.
+
+For either `source` or `answers`, use `add <ID>`, `remove <ID>` (or omit the ID to use
+the current topic), `all`, `none`, or `reset`. For example `/assistant answers none`
+turns off automatic answers everywhere, while `/assistant answers reset` restores the
+environment default. `/assistant status` shows the effective selections and current
+topic ID. Changes are saved in SQLite and override environment lists until reset.
+Removing a source topic also excludes its previously stored posts from retrieval;
+those posts become available again if the topic is re-enabled.
+
+### New-post notifications
+
+In each jailbreak/unlock announcement topic, the owner sends `/assistant notify here`.
+Every subsequent new owner post in those selected topics schedules a private notice to
+people recorded in the existing main bot's `users` table. Topic selection is explicit:
+notification topics default to **none**. Select the corresponding `source` topics too
+if those posts should also teach the assistant. Notification topics are independent of
+AI-answer topics. The main group-assistant feature must be enabled for these commands
+and its notification worker to run.
+
+The notice contains only a generic announcement and a button linking to the post. It
+does not forward private text, files, captions, or tutorials. Opening a private post
+requires group access; starting the bot does not grant that access. Existing bot users
+are included automatically. Future `/start` calls register new recipients. Members can
+send `/notifications off`, `/notifications on`, or `/notifications` in their private
+chat with the main bot. Starting again does not undo an opt-out.
+
+`/assistant notify off` pauses delivery and stops scheduling new notices; `on` resumes
+already pending jobs for previously selected topics. `notify here`, `add`, `remove`,
+`all`, `none`, and `reset` configure notification topics just like source/answer topics.
+Only owner posts trigger notices. Edited posts, `/assistant learn`, stale updates older
+than five minutes, and duplicate updates do not create a new notice. A media album
+creates one notice. A recipient snapshot is stored when a post is processed; members
+who started after its timestamp do not receive it.
+
+The notification worker is separate from AI and payments. Its durable SQLite outbox
+sends at most about 13 messages per second with spacing per recipient, honors Telegram's `retry_after` on 429,
+skips opted-out users, and disables notifications for recipients returning 403.
+Ambiguous delivery failures or a crash after claiming a delivery are not retried, to
+avoid duplicate DMs; delivery is best effort rather than guaranteed. Failed deliveries
+do not stop the remaining recipients. No notices are sent merely by deploying this
+feature or selecting a topic: a new owner post is required.
+
 The Bot API cannot fetch arbitrary past chat history. To teach it an existing post,
 the group owner replies to that post inside the group with `/assistant learn`. In the
 same way, `/assistant forget` removes one source. Owner commands `/assistant status`,
