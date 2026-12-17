@@ -262,6 +262,55 @@ class TopicCommandTests(unittest.TestCase):
         self.assertEqual(self.db.execute('SELECT COUNT(*) FROM group_notice_outbox').fetchone()[0], 0)
 
 
+class DiagnosticTests(unittest.TestCase):
+    setUp = GroupAssistantTests.setUp
+    tearDown = GroupAssistantTests.tearDown
+    message = GroupAssistantTests.message
+
+    def status(self):
+        self.assistant.handle(self.db, self.message(900, '/assistant status', user=1))
+        return self.api.call_args.kwargs['text']
+
+    def test_status_distinguishes_model_silence_from_missing_messages(self):
+        self.assistant.handle(self.db, self.message())
+        text = self.status()
+        self.assertIn('model chose not to answer', text)
+        self.assertIn('100', text)
+        self.assertNotIn('How can we use', text)
+
+    def test_status_reports_topic_exclusion(self):
+        self.assistant.handle(self.db, self.message(topic=99))
+        self.assistant.handle(self.db, self.message(900, '/assistant status', user=1, topic=99))
+        self.assertIn('answers disabled in this topic', self.api.call_args.kwargs['text'])
+        self.model.assert_not_called()
+
+    def test_model_test_reports_http_code_without_sensitive_error_text(self):
+        from urllib.error import HTTPError
+        self.model.side_effect = HTTPError('https://provider.example/?key=secret',429,'secret provider error',{},None)
+        self.assistant.handle(self.db, self.message(900, '/assistant test', user=1))
+        text = self.api.call_args.kwargs['text']
+        self.assertIn('HTTP 429', text)
+        self.assertNotIn('secret', text)
+
+    def test_model_test_is_available_while_paused(self):
+        self.db.execute("INSERT INTO settings VALUES ('group_ai_paused','1')");self.db.commit()
+        self.assistant.handle(self.db, self.message(900, '/assistant test', user=1))
+        self.assertIn('connection succeeded', self.api.call_args.kwargs['text'])
+
+    def test_non_owner_gets_permission_message_without_model_access(self):
+        self.assistant.handle(self.db, self.message(900, '/assistant test'))
+        self.assertIn('Only the group owner', self.api.call_args.kwargs['text'])
+        self.model.assert_not_called()
+
+    def test_visibility_test_distinguishes_admin_from_privacy_filtered_bot(self):
+        for status,expected in [('administrator','should receive'), ('member','privacy mode may hide')]:
+            with self.subTest(status=status):
+                self.api.side_effect = lambda method, **kw: {'getMe': {'id': 5},
+                    'getChatMember': {'status': status}}.get(method, {})
+                self.assistant.handle(self.db, self.message(900, '/assistant test', user=1))
+                self.assertIn(expected, self.api.call_args.kwargs['text'])
+
+
 class BotIntegrationTests(unittest.TestCase):
     def test_group_messages_are_queued_and_private_messages_keep_existing_route(self):
         os.environ.setdefault('BOT_TOKEN', 'test-token')
@@ -308,6 +357,17 @@ class BotIntegrationTests(unittest.TestCase):
             bot.handle({'message': {'chat': {'id': 42, 'type': 'private'}, 'from': {'id': 42},
                                    'text': '/notifications on'}}, db)
             self.assertTrue(group_notifications.preference(db, 42))
+
+    def test_disabled_assistant_reports_that_to_owner(self):
+        import bot
+        db = sqlite3.connect(':memory:')
+        self.addCleanup(db.close)
+        db.execute('CREATE TABLE settings (key TEXT PRIMARY KEY, value TEXT NOT NULL)')
+        db.execute("INSERT INTO settings VALUES ('admin_id','42')");db.commit()
+        with patch.object(bot, 'GROUP_ASSISTANT', None), patch.object(bot, 'api') as api:
+            bot.handle({'message': {'chat': {'id': bot.CHANNEL, 'type': 'supergroup'},
+                       'message_id': 3, 'from': {'id': 42}, 'text': '/assistant status'}}, db)
+            self.assertIn('disabled', api.call_args.kwargs['text'])
 
 
 if __name__ == '__main__':

@@ -167,6 +167,13 @@ class Assistant:
             except Exception as exc:
                 # Provider/Telegram exception strings may include credentials or message contents.
                 log.warning('Group assistant failed for message %s (%s)', message.get('message_id'), type(exc).__name__)
+                try:
+                    with closing(sqlite3.connect(self.db_path, timeout=10)) as db:
+                        code = getattr(exc, 'code', None)
+                        self._record(db, message, 'failed: ' + type(exc).__name__ +
+                                     (f' (HTTP {code})' if isinstance(code, int) else ''))
+                except Exception:
+                    log.warning('Could not save group assistant diagnostic')
             finally:
                 self.pending.task_done()
 
@@ -174,6 +181,26 @@ class Assistant:
         admin = db.execute("SELECT value FROM settings WHERE key='admin_id'").fetchone()
         sender = message.get('from', {})
         return bool(admin and str(sender.get('id')) == str(admin[0]) and not sender.get('is_bot'))
+
+    def _record(self, db, message, status):
+        value = json.dumps({'message': message['message_id'], 'status': status, 'at': int(time.time())})
+        with db:
+            db.execute('INSERT OR REPLACE INTO settings VALUES (?,?)',
+                       (f"group_ai_last:{self.config.chat}:{message.get('message_thread_id', 0)}", value))
+
+    def _visibility(self):
+        try:
+            me = self.api('getMe')
+            if not isinstance(me, dict) or not isinstance(me.get('id'), int):
+                return 'Telegram message visibility could not be checked.'
+            member = self.api('getChatMember', chat_id=self.config.chat, user_id=me['id'])
+            if isinstance(member, dict) and (member.get('status') in {'administrator', 'creator'} or
+                                            me.get('can_read_all_group_messages') is True):
+                return 'Telegram: bot should receive ordinary group messages.'
+            return ('Telegram: privacy mode may hide ordinary messages. Make the bot a group administrator '
+                    'or disable privacy mode in BotFather and re-add the bot if required.')
+        except Exception:
+            return 'Telegram message visibility check failed; verify bot permissions in this group.'
 
     def _topics(self, db, kind):
         row = db.execute('SELECT value FROM settings WHERE key=?',
@@ -279,6 +306,19 @@ class Assistant:
                 db.execute('INSERT OR REPLACE INTO settings VALUES (?,?)',
                            (f'group_ai_notify_paused:{self.config.chat}', '1' if parts[2] == 'off' else '0'))
             text = 'Post notifications paused.' if parts[2] == 'off' else 'Post notifications enabled for the selected notify topics.'
+        elif command == 'test' and len(parts) == 2:
+            try:
+                result = self.completion({'new_message': 'How can I get installation help for this tool?',
+                                          'reply_to': '', 'recent_messages': [], 'owner_sources': []})
+                if not isinstance(result, dict) or type(result.get('reply')) is not bool:
+                    raise ValueError('Invalid model decision')
+                text = f'AI connection succeeded. Model: {self.config.model}. Routing decision: {result["reply"]}.'
+            except Exception as exc:
+                code = getattr(exc, 'code', None)
+                text = ('AI connection failed: ' + type(exc).__name__ +
+                        (f' (HTTP {code})' if isinstance(code, int) else '') +
+                        '. Check the server provider configuration, quota, and model availability.')
+            text += '\n' + self._visibility()
         elif command in {'source', 'answers', 'notify'}:
             text = self._topic_command(db, command, parts[2:], message.get('message_thread_id', 0))
         elif len(parts) > 2:
@@ -300,11 +340,18 @@ class Assistant:
         else:
             count = db.execute('SELECT COUNT(*) FROM group_ai_sources WHERE chat=?', (self.config.chat,)).fetchone()[0]
             row = db.execute("SELECT value FROM settings WHERE key='group_ai_paused'").fetchone()
+            last = db.execute('SELECT value FROM settings WHERE key=?',
+                              (f"group_ai_last:{self.config.chat}:{message.get('message_thread_id', 0)}",)).fetchone()
+            event = json.loads(last[0]) if last else None
+            diagnostic = (f"Last member message: {event['message']}: {event['status']}.\n" if event else
+                          'No member message processed in this topic yet.\n')
             text = (f"Group assistant: {'paused' if row and row[0] == '1' else 'active'}. Sources: {count}. "
                     f"Current topic: {message.get('message_thread_id', 0)}.\n"
                     f"Source topics: {self._topic_label(self._topics(db, 'source'))}.\n"
                     f"Answer topics: {self._topic_label(self._topics(db, 'answers'))}.\n"
                     f"Notification topics: {self._topic_label(self._topics(db, 'notify'))}.\n"
+                    f"Model: {self.config.model}.\n" + diagnostic +
+                    '/assistant test — check the model connection\n'
                     '/assistant source here — learn from this topic\n'
                     '/assistant answers here — answer in this topic\n'
                     '/assistant notify here — notify bot users about new owner posts here\n'
@@ -379,18 +426,29 @@ class Assistant:
                     text.strip() or any(message.get(k) for k in ('photo', 'video', 'audio', 'document'))):
                 group_notifications.enqueue(db, message)
             return
+        if text.split(maxsplit=1) and text.split(maxsplit=1)[0].split('@')[0] == '/assistant':
+            args = {'chat_id': cfg.chat, 'text': 'Only the group owner can configure or diagnose the assistant.',
+                    'reply_parameters': {'message_id': message['message_id']}}
+            if message.get('message_thread_id'):
+                args['message_thread_id'] = message['message_thread_id']
+            self.api('sendMessage', **args)
+            return
+        self._record(db, message, 'received')
         paused = db.execute("SELECT value FROM settings WHERE key='group_ai_paused'").fetchone()
         if paused and paused[0] == '1':
+            self._record(db, message, 'assistant paused')
             return
         if message.get('_edited') or not sender.get('id') or not text.strip() or text.startswith('/'):
             return
         topic = message.get('message_thread_id', 0)
         answer_topics = self._topics(db, 'answers')
         if answer_topics is not None and topic not in answer_topics:
+            self._record(db, message, 'answers disabled in this topic')
             return
         now = time.time()
         # Ignore delayed question backlogs after a restart; owner sources can still be indexed.
         if message.get('date', now) < now - 300:
+            self._record(db, message, 'ignored: message over five minutes old')
             return
         reply = message.get('reply_to_message', {})
         sources = self._sources(db, text + ' ' + message_text(reply), reply.get('message_id'))
@@ -404,14 +462,17 @@ class Assistant:
             db.execute('DELETE FROM group_ai_recent WHERE at<?', (cutoff,))
             db.execute('DELETE FROM group_ai_seen WHERE at<?', (cutoff,))
         if not self._claim(db, message['message_id'], sender['id'], now):
+            self._record(db, message, 'skipped: duplicate or classification cooldown')
             return
         context = {'new_message': text, 'reply_to': message_text(reply),
                    'recent_messages': [{'sender': user, 'text': body} for user, body in reversed(recent)],
                    'owner_sources': sources}
+        self._record(db, message, 'calling model')
         result = self.completion(context)
         if not isinstance(result, dict) or type(result.get('reply')) is not bool:
             raise ValueError('Invalid AI routing response')
         if not result['reply']:
+            self._record(db, message, 'model chose not to answer')
             return
         answer = result.get('answer')
         ids = result.get('source_ids', [])
@@ -423,6 +484,7 @@ class Assistant:
         if not set(ids) <= valid:
             raise ValueError('Unknown AI source')
         if not self._reserve_reply(db, sender['id'], time.time()):
+            self._record(db, message, 'skipped: reply cooldown')
             return
         links = [source_link(cfg.chat, mid) for mid in dict.fromkeys(ids)]
         links = [link for link in links if link]
@@ -435,6 +497,7 @@ class Assistant:
             args['message_thread_id'] = topic
         # No retry after an ambiguous send failure: avoid duplicate public replies.
         sent = self.api('sendMessage', **args)
+        self._record(db, message, 'answered')
         if isinstance(sent, dict) and isinstance(sent.get('message_id'), int):
             with db:
                 db.execute('INSERT OR REPLACE INTO group_ai_recent VALUES (?,?,?,?,?,?)',

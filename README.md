@@ -175,6 +175,18 @@ topic ID. Changes are saved in SQLite and override environment lists until reset
 Removing a source topic also excludes its previously stored posts from retrieval;
 those posts become available again if the topic is re-enabled.
 
+### Diagnose missing replies
+
+As the group owner, send `/assistant status` inside the affected discussion topic.
+It shows the current topic, enabled topic lists, model, and the last member message's
+processing stage (for example topic excluded, cooldown, model chose silence, or answered).
+Only message IDs and diagnostic states are stored, not raw provider errors or keys.
+`/assistant test` makes a synthetic model request and reports success or the HTTP status,
+including 401/403 credential problems, 404 model availability, and 429 quota errors.
+A disabled assistant now reports that explicitly to the owner rather than ignoring the
+command. Non-owner accounts receive a permission explanation for assistant commands.
+These diagnostics require the updated code; historical bot versions cannot report them.
+
 ### New-post notifications
 
 In each jailbreak/unlock announcement topic, the owner sends `/assistant notify here`.

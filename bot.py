@@ -493,6 +493,18 @@ SAMPLE_USAGE = "Usage: /sample add <title> | <text>   or   /sample remove <id>"
 def handle(update, db):
     _local.icons = read_icons(db)
     group_message = update.get("message") or update.get("edited_message")
+    if not GROUP_ASSISTANT and group_message and str(group_message.get('chat', {}).get('id')) == str(CHANNEL):
+        command = (group_message.get('text') or '').split(maxsplit=1)
+        if command and command[0].split('@')[0] == '/assistant':
+            owner = db.execute("SELECT value FROM settings WHERE key='admin_id'").fetchone()
+            if owner and str(group_message.get('from', {}).get('id')) == str(owner[0]):
+                args = {'chat_id': CHANNEL, 'text': 'The group assistant is disabled in this bot process. '
+                        'Set GROUP_AI_ENABLED=1 in the main bot service environment and restart it.',
+                        'reply_parameters': {'message_id': group_message['message_id']}}
+                if group_message.get('message_thread_id'):
+                    args['message_thread_id'] = group_message['message_thread_id']
+                api('sendMessage', **args)
+            return
     if GROUP_ASSISTANT and group_message and str(group_message.get("chat", {}).get("id")) == str(CHANNEL):
         GROUP_ASSISTANT.submit({**group_message, "_edited": "edited_message" in update})
         # Preserve the existing join-message cleanup below.
