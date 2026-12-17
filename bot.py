@@ -18,6 +18,9 @@ import access
 import telegram_shop
 import payment_config
 import shkeeper_api
+import group_assistant
+
+GROUP_ASSISTANT = None
 
 TOKEN = os.environ["BOT_TOKEN"]
 CHANNEL = os.environ["PRIVATE_CHANNEL_ID"]
@@ -486,6 +489,12 @@ SAMPLE_USAGE = "Usage: /sample add <title> | <text>   or   /sample remove <id>"
 
 def handle(update, db):
     _local.icons = read_icons(db)
+    group_message = update.get("message") or update.get("edited_message")
+    if GROUP_ASSISTANT and group_message and str(group_message.get("chat", {}).get("id")) == str(CHANNEL):
+        GROUP_ASSISTANT.submit({**group_message, "_edited": "edited_message" in update})
+        # Preserve the existing join-message cleanup below.
+        if not group_message.get("new_chat_members"):
+            return
     if "pre_checkout_query" in update:
         q = update["pre_checkout_query"]
         plan = STARS_BY_PAYLOAD.get(q.get("invoice_payload"))
@@ -672,16 +681,21 @@ def handle(update, db):
                 if cut:
                     params["caption"] = new_body
                     params["caption_entities"] = new_entities
-                api("copyMessage", **params)
+                posted = api("copyMessage", **params)
             elif cut:
                 if not new_body:
                     send(user, "Nothing to post.")
                     return
-                api("sendMessage", chat_id=target, text=new_body, entities=new_entities,
+                posted = api("sendMessage", chat_id=target, text=new_body, entities=new_entities,
                     **({"message_thread_id": thread} if thread else {}))
             else:
-                api("copyMessage", chat_id=target, from_chat_id=user, message_id=message["message_id"],
+                posted = api("copyMessage", chat_id=target, from_chat_id=user, message_id=message["message_id"],
                     **({"message_thread_id": thread} if thread else {}))
+            if GROUP_ASSISTANT and str(target) == str(CHANNEL):
+                source = {**message, "chat": {"id": CHANNEL}, "message_id": posted["message_id"],
+                          "message_thread_id": thread or 0}
+                source["caption" if media else "text"] = new_body
+                GROUP_ASSISTANT.submit(source)
             db.execute("DELETE FROM admin_post_mode WHERE user_id=?", (user,))
             db.commit()
             logging.info("Admin post %s copied to %s", message.get("message_id"), name)
@@ -966,7 +980,20 @@ def process(update):
         db.close()
 
 
+def download_assistant_file(file_id, limit):
+    info = api("getFile", file_id=file_id)
+    path = info["file_path"]
+    if info.get("file_size", limit + 1) > limit or path.startswith("/") or ".." in path.split("/"):
+        raise ValueError("Invalid or oversized Telegram attachment")
+    with urlopen(f"https://api.telegram.org/file/bot{TOKEN}/{path}", timeout=15) as response:
+        raw = response.read(limit + 1)
+    if len(raw) > limit:
+        raise ValueError("Telegram attachment exceeds text limit")
+    return raw
+
+
 def main():
+    global GROUP_ASSISTANT
     if any(price < 1 for price in STARS_PRICES.values()):
         raise ValueError("Stars prices must be positive")
     db = connect()
@@ -992,12 +1019,17 @@ def main():
         except Exception:
             logging.exception("Bot startup failed; retrying")
             time.sleep(5)
+    assistant_config = group_assistant.Config.from_env(CHANNEL)
+    if assistant_config:
+        GROUP_ASSISTANT = group_assistant.Assistant(assistant_config, DB, api, download=download_assistant_file)
+        GROUP_ASSISTANT.start()
+        logging.info("Group assistant enabled for the configured private group")
     threading.Thread(target=background, daemon=True).start()
     pool = ThreadPoolExecutor(max_workers=8)
     offset = 0
     while True:
         try:
-            for update in api("getUpdates", offset=offset, timeout=25, allowed_updates=["message", "callback_query", "pre_checkout_query"]):
+            for update in api("getUpdates", offset=offset, timeout=25, allowed_updates=["message", "edited_message", "callback_query", "pre_checkout_query"]):
                 pool.submit(process, update)
                 offset = update["update_id"] + 1
         except Exception:

@@ -122,3 +122,66 @@ Protection against price manipulation: the browser only sends a plan id, a link,
 Provider balance: a new order is refused when the Bulk Medya balance minus what open orders still need (paid orders not placed yet and unpaid ones inside their price window) cannot pay for it. `BOOST_BALANCE_RESERVE` keeps an extra amount back. The bot warns you once when the free balance drops below a level (`/boost lowbalance <usd>`, default 10) and again after you topped up and it dropped again. If the provider refuses a paid order for lack of funds, the order is placed again by itself once the balance covers it; every other error waits for you. Top-ups at Bulk Medya are manual.
 
 Fixed price for one service: `/boost price <service id> <usd per 1000>` sells that service at a fixed price instead of rate plus markup (for example a cheap entry offer); `/boost price <id> -` removes it. It is refused below the provider's price, and if the provider later raises its price above the fixed price the markup applies again automatically, so the service is never sold below cost. A new import keeps the price.
+
+
+## Selective private-group assistant
+
+`group_assistant.py` adds opt-in AI support to the existing main bot. It uses a semantic
+model decision rather than trigger words: genuine help requests can receive a reply,
+while ordinary conversation should stay unanswered. This is a model decision, not a
+guarantee. The assistant replies to the original message in the same forum topic and
+uses the member's language. Questions about specific posts get numbered instructions
+when the available evidence supports them, or a clarification when it does not.
+
+Copy the settings in `deploy/group-ai.env.example` into the main bot's existing
+environment file. Set `GROUP_AI_BASE_URL` to an OpenAI-compatible chat-completions API
+base, `GROUP_AI_MODEL` to the provider's actual model ID, and `GROUP_AI_API_KEY` to its
+key (optional for a local endpoint). The endpoint must support `messages` and
+`max_tokens`, and the model must return the JSON decision described in the module's
+system prompt. Remote endpoints require HTTPS; localhost HTTP is allowed. Set
+`GROUP_AI_ENABLED=1` only after configuring these values, then restart the main bot.
+This adds no Python dependencies and does not start a second Telegram poller.
+
+`PRIVATE_CHANNEL_ID` must identify the private group/supergroup. The bot must receive
+ordinary group messages: make it an administrator or disable privacy mode in BotFather
+and re-add it if Telegram requires it. Configure `GROUP_AI_SOURCE_TOPICS` with the
+Jailbreak/Unlock announcement topic IDs and `GROUP_AI_ANSWER_TOPICS` with the discussion
+topic IDs. Empty values mean all topics in that one group. There is no cross-group or
+public-channel retrieval. The existing group owner's `admin_id` is the trusted author.
+Anonymous-admin posts are not automatically trusted; explicitly index them as below.
+
+Only new owner posts, edited owner posts, and owner posts sent through the bot's
+`/private` post mode become authoritative sources. Captions and filenames are indexed.
+UTF-8 text/code attachments of supported types up to 128 KiB can also be read. Binaries,
+archives, PDFs, images and other unsupported attachments are never executed or decoded;
+the assistant knows only their caption and filename. Supply an accompanying text guide
+for accurate instructions about those files. Source text is sent to the configured AI
+provider alongside the question and limited topic context; no payment tables or API keys
+are included. There is no automatic web browsing or inspection of linked URLs.
+
+The Bot API cannot fetch arbitrary past chat history. To teach it an existing post,
+the group owner replies to that post inside the group with `/assistant learn`. In the
+same way, `/assistant forget` removes one source. Owner commands `/assistant status`,
+`/assistant pause` and `/assistant resume` report the current topic ID and indexed source
+count or pause/resume replies. Source-topic restrictions also apply to `/assistant learn`.
+Deleted Telegram posts do not produce deletion updates; forget them explicitly.
+
+Storage is in the existing SQLite database, in separate `group_ai_*` tables. At most
+1,000 owner sources per group are retained; discussion context and deduplication records
+expire after seven days. Only the last eight messages in the same topic within 30 minutes
+are supplied as discussion context. Up to six sources are selected by reply target,
+word overlap, and recency; this is bounded retrieval, not exhaustive document search.
+Long source posts and attachments are truncated for indexing and model context.
+
+The AI worker is separate from payment handling, with a queue of at most 32 messages.
+Classification is limited to once per two seconds per group and five seconds per member;
+published replies are limited to once per eight seconds per group and 45 seconds per
+member. Messages inside these cooldowns or beyond the queue limit can be skipped. Old
+member messages over five minutes old are ignored on startup. Owner posts are indexed
+without unsolicited replies. Provider failures or malformed output produce no public
+reply. Questions are claimed persistently before calling the provider, so ambiguous
+failures are not retried automatically and duplicate updates cannot post twice.
+
+Verification: `python3 -m unittest discover -s tests`. New tests use mocked model and
+Telegram calls; they do not prove a particular model's answer quality. Validate the
+chosen model and topic configuration in a staging group before enabling production.
